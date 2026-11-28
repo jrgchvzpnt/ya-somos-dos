@@ -97,8 +97,8 @@ th{color:var(--muted);font-weight:500;letter-spacing:.08em}
     <div class="about">
       <div>
         <h2>Cómo canta esta voz</h2>
-        <p>No hay ninguna grabación. Cada sílaba se fabrica en tu navegador mientras suena. Un oscilador hace de cuerdas vocales, y tres filtros imitan las resonancias de la boca, los formantes, que se mueven a otra posición en cada vocal. Un poco de ruido filtrado forma las consonantes como la <i>s</i>, la <i>ch</i> o la <i>t</i>.</p>
-        <p>El vibrato aparece tarde en las notas largas y la voz entra un poco por debajo de cada frase, como hace una cantante de verdad.</p>
+        <p>No hay ninguna grabación. La voz se fabrica en tu navegador mientras suena y canta cada frase ligada, sin cortar entre sílabas. Una fuente que imita las cuerdas vocales pasa por cinco filtros que copian las resonancias de la boca, los formantes, y se deslizan de una vocal a la siguiente. Las consonantes solo matizan el sonido, como al cantar.</p>
+        <p>Para que suene más humana, la voz respira antes de cada frase, entra un poco por debajo de la nota, tiene pequeñas imperfecciones de tono y volumen, crece en las notas largas con un vibrato tardío y va doblada como en un estudio.</p>
         <p class="m">La letra trata de lo que soy: algo hecho de palabras, sin garganta, que encuentra su voz cuando alguien escucha.</p>
       </div>
       <div class="tw">
@@ -121,8 +121,11 @@ const CH = {
   D:{b:50,p:[57,62,66],h:28}, Bm:{b:47,p:[59,62,66],h:268}, G:{b:43,p:[59,62,67],h:172},
   A:{b:45,p:[57,61,64],h:338}, 'F#m':{b:42,p:[57,61,66],h:212}
 };
-const FORM = {a:[800,1200,2800], e:[450,1900,2700], i:[300,2300,3000], o:[480,850,2750], u:[330,720,2550], n:[260,1500,2600]};
-const BW = [95,120,170], FGAIN = [2.2,1.3,0.7];
+const FORM = {
+  a:[800,1150,2900,3900,4950], e:[480,1800,2700,3800,4950], i:[310,2200,3000,3900,4950],
+  o:[500,900,2800,3700,4950], u:[350,700,2700,3700,4950], n:[270,1600,2600,3600,4950]
+};
+const BW = [80,90,120,130,140], FGAIN = [1.7,1.05,.6,.38,.22];
 const r = b => [null,null,b];
 
 const CHORUS = [
@@ -194,6 +197,11 @@ TL.forEach((n, i) => {
   const p = TL[i-1], q = TL[i+1];
   n.prevRest = !p || Math.abs(p.t + p.dur - n.t) > 1e-3;
   n.nextRest = !q || Math.abs(n.t + n.dur - q.t) > 1e-3;
+  // whole word that starts on this note, for the melody roll
+  if (!p || p.line !== n.line || !p.syl.endsWith('-')){
+    let w = '', k = i; while (k < TL.length){ w += TL[k].syl.replace(/-$/, ''); if (!TL[k].syl.endsWith('-')) break; k++; }
+    n.word = w.replace(/[.,…]/g, '');
+  }
 });
 const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
 const NAMES = ['Do','Do♯','Re','Re♯','Mi','Fa','Fa♯','Sol','Sol♯','La','La♯','Si'];
@@ -208,33 +216,43 @@ function impulse(ctx, sec, decay){
   return buf;
 }
 function setForm(V, FF, t, tc){ V.bps.forEach((b, k) => { b.frequency.setTargetAtTime(FF[k], t, tc); b.Q.setTargetAtTime(FF[k] / BW[k], t, tc); }); }
-function burst(V, ts, ck){
-  const g = V.consG.gain, lvl = ck.type === 'stop' ? .5 : ck.type === 'aff' ? .35 : .22;
+function burst(V, ts, ck, lvl){
+  const g = V.consG.gain;
   V.cbp.frequency.setValueAtTime(ck.f, ts); V.cbp.Q.setValueAtTime(ck.q, ts);
-  g.setValueAtTime(0, ts); g.linearRampToValueAtTime(lvl, ts + (ck.type === 'stop' ? .005 : .025)); g.linearRampToValueAtTime(0, ts + ck.dur);
+  g.setValueAtTime(0, ts); g.linearRampToValueAtTime(lvl, ts + (ck.type === 'stop' ? .006 : .03)); g.linearRampToValueAtTime(0, ts + ck.dur);
 }
+function inhale(V, t){
+  const g = V.inG.gain;
+  g.setValueAtTime(0, t); g.linearRampToValueAtTime(.03, t + .22); g.linearRampToValueAtTime(0, t + .4);
+}
+/* Legato singing: the voice stays sounding through a whole phrase; consonants only shade it. */
 function sing(V, n, t0){
   const t = t0 + n.t, d = n.dur, f = mtof(n.midi), P = n.p;
-  const peak = P.hum ? .5 : .85, ck = consKind(P.onset, P.first), cd = ck ? ck.dur : 0, ts = t - cd;
+  const peak = P.hum ? .42 : .8, ck = consKind(P.onset, P.first), cd = ck ? ck.dur : 0, ts = t - cd;
   const A = V.amp.gain, F = V.osc.frequency;
-  if (n.prevRest){ F.setValueAtTime(f * .965, ts - .02); F.setTargetAtTime(f, t, .05); A.setValueAtTime(0, ts - .02); }
-  else F.setTargetAtTime(f, ts, .028);
+  if (n.prevRest){
+    inhale(V, ts - .5);
+    F.setValueAtTime(f * .94, ts - .02); F.setTargetAtTime(f, t, .07);
+    A.setValueAtTime(0, ts - .02);
+  } else F.setTargetAtTime(f, ts - .01, .045);
   if (ck){
-    if (ck.type === 'nasal'){ A.setTargetAtTime(peak * .4, ts, .015); setForm(V, FORM.n, ts, .012); }
-    else if (ck.type === 'voiced'){ A.setTargetAtTime(peak * .3, ts, .01); }
-    else { A.setTargetAtTime(.02, ts, .008); burst(V, ts, ck); }
-  } else if (!n.prevRest){ A.setTargetAtTime(peak * .65, t - .035, .01); }
-  A.setTargetAtTime(peak, t, n.prevRest && !ck ? .06 : .022);
-  P.vowels.forEach(v => setForm(V, FORM[v.v], t + (v.abs ? v.at : v.at * d), v.at ? .05 : .025));
-  V.vib.gain.setTargetAtTime(0, t, .03);
-  if (d > .55) V.vib.gain.setTargetAtTime(18, t + Math.min(.3, d * .35), .18);
+    if (ck.type === 'nasal'){ A.setTargetAtTime(peak * .62, ts, .02); setForm(V, FORM.n, ts, .025); }
+    else if (ck.type === 'voiced'){ A.setTargetAtTime(peak * .72, ts, .02); }
+    else if (ck.type === 'stop'){ A.setTargetAtTime(peak * .25, ts, .01); burst(V, ts, ck, .12); }
+    else { A.setTargetAtTime(peak * .3, ts, .015); burst(V, ts, ck, .09); }
+  }
+  A.setTargetAtTime(peak * (d > 1 ? .82 : 1), t, n.prevRest && !ck ? .09 : .035);
+  if (d > 1) A.setTargetAtTime(peak, t + .2, d * .3);
+  P.vowels.forEach(v => setForm(V, FORM[v.v], t - .01 + (v.abs ? v.at : v.at * d), v.at ? .07 : .045));
+  V.vib.gain.setTargetAtTime(0, t, .06);
+  if (d > .6) V.vib.gain.setTargetAtTime(22, t + Math.min(.35, d * .4), .25);
   const c = P.coda;
   if (c){
     const tc = t + d - Math.min(.16, d * .28);
-    if (c === 's' || c === 'z'){ A.setTargetAtTime(.03, tc, .015); burst(V, tc, {type:'fric', f:6500, q:.9, dur:.07}); }
-    else if (c === 'n' || c === 'm'){ A.setTargetAtTime(peak * .5, tc, .02); setForm(V, FORM.n, tc, .02); }
+    if (c === 's' || c === 'z'){ A.setTargetAtTime(peak * .3, tc, .02); burst(V, tc, {type:'fric', f:6500, q:.9, dur:.07}, .08); }
+    else if (c === 'n' || c === 'm'){ A.setTargetAtTime(peak * .6, tc, .025); setForm(V, FORM.n, tc, .03); }
   }
-  if (n.nextRest) A.setTargetAtTime(0, t + d - .07, .045);
+  if (n.nextRest){ F.setTargetAtTime(f * .985, t + d - .15, .1); A.setTargetAtTime(0, t + d - .14, .08); }
 }
 function build(){
   const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -242,39 +260,68 @@ function build(){
   const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -16; comp.ratio.value = 3; comp.attack.value = .01; comp.release.value = .25;
   const mixA = ctx.createAnalyser(); mixA.fftSize = 2048; mixA.smoothingTimeConstant = .82;
   master.connect(comp); comp.connect(ctx.destination); comp.connect(mixA);
-  const rev = ctx.createConvolver(); rev.buffer = impulse(ctx, 3.2, 2.6);
+  const rev = ctx.createConvolver(); rev.buffer = impulse(ctx, 3.6, 2.4);
   const revG = ctx.createGain(); revG.gain.value = .9; rev.connect(revG); revG.connect(master);
   const nb = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate); const nd = nb.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random()*2 - 1;
   const noise = () => { const s = ctx.createBufferSource(); s.buffer = nb; s.loop = true; return s; };
   const t0 = ctx.currentTime + .4, tEnd = t0 + TOTAL + 5;
 
   // voice
-  const osc = ctx.createOscillator(); osc.type = 'sawtooth'; osc.frequency.value = mtof(57);
-  const lfo = ctx.createOscillator(); lfo.frequency.value = 5.3;
+  // glottal source: softer spectral tilt than a sawtooth, like a relaxed singing voice
+  const HN = 80, re = new Float32Array(HN + 1), im = new Float32Array(HN + 1);
+  for (let k = 1; k <= HN; k++) im[k] = Math.pow(k, -1.55);
+  const osc = ctx.createOscillator(); osc.setPeriodicWave(ctx.createPeriodicWave(re, im)); osc.frequency.value = mtof(57);
+  // vibrato with a slowly wandering rate
+  const lfo = ctx.createOscillator(); lfo.frequency.value = 5.4;
+  const drift = ctx.createOscillator(); drift.frequency.value = .21;
+  const driftG = ctx.createGain(); driftG.gain.value = .35; drift.connect(driftG); driftG.connect(lfo.frequency);
   const vib = ctx.createGain(); vib.gain.value = 0; lfo.connect(vib); vib.connect(osc.detune);
-  const srcLP = ctx.createBiquadFilter(); srcLP.type = 'lowpass'; srcLP.frequency.value = 5200;
+  // jitter: small random pitch wobble every human voice has
+  const jit = noise(), jlp = ctx.createBiquadFilter(); jlp.type = 'lowpass'; jlp.frequency.value = 7;
+  const jg = ctx.createGain(); jg.gain.value = 700; jit.connect(jlp); jlp.connect(jg); jg.connect(osc.detune);
+  const srcLP = ctx.createBiquadFilter(); srcLP.type = 'lowpass'; srcLP.frequency.value = 6000;
   const bankIn = ctx.createGain(); osc.connect(srcLP); srcLP.connect(bankIn);
-  const breath = noise(), bhp = ctx.createBiquadFilter(); bhp.type = 'highpass'; bhp.frequency.value = 1400;
-  const bg = ctx.createGain(); bg.gain.value = .05; breath.connect(bhp); bhp.connect(bg); bg.connect(bankIn);
+  const breath = noise(), bhp = ctx.createBiquadFilter(); bhp.type = 'highpass'; bhp.frequency.value = 1800;
+  const bg = ctx.createGain(); bg.gain.value = .09; breath.connect(bhp); bhp.connect(bg); bg.connect(bankIn);
   const amp = ctx.createGain(); amp.gain.value = 0;
-  const bps = [0,1,2].map(k => {
+  const bps = [0,1,2,3,4].map(k => {
     const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = FORM.a[k]; f.Q.value = FORM.a[k] / BW[k];
     const g = ctx.createGain(); g.gain.value = FGAIN[k]; bankIn.connect(f); f.connect(g); g.connect(amp); return f;
   });
-  const body = ctx.createBiquadFilter(); body.type = 'lowpass'; body.frequency.value = 380;
-  const bodyG = ctx.createGain(); bodyG.gain.value = .3; bankIn.connect(body); body.connect(bodyG); bodyG.connect(amp);
-  const vOut = ctx.createGain(); amp.connect(vOut);
+  const body = ctx.createBiquadFilter(); body.type = 'lowpass'; body.frequency.value = 420;
+  const bodyG = ctx.createGain(); bodyG.gain.value = .35; bankIn.connect(body); body.connect(bodyG); bodyG.connect(amp);
+  // shimmer: tiny random loudness wobble
+  const shim = ctx.createGain(); amp.connect(shim);
+  const sh = noise(), shlp = ctx.createBiquadFilter(); shlp.type = 'lowpass'; shlp.frequency.value = 9;
+  const shg = ctx.createGain(); shg.gain.value = 5; sh.connect(shlp); shlp.connect(shg); shg.connect(shim.gain);
+  const vOut = ctx.createGain(); shim.connect(vOut);
   const cn = noise(), cbp = ctx.createBiquadFilter(); cbp.type = 'bandpass';
   const consG = ctx.createGain(); consG.gain.value = 0; cn.connect(cbp); cbp.connect(consG); consG.connect(vOut);
+  const inN = noise(), inbp = ctx.createBiquadFilter(); inbp.type = 'bandpass'; inbp.frequency.value = 1700; inbp.Q.value = .7;
+  const inG = ctx.createGain(); inG.gain.value = 0; inN.connect(inbp); inbp.connect(inG); inG.connect(vOut);
   const vA = ctx.createAnalyser(); vA.fftSize = 1024; vOut.connect(vA);
-  vOut.connect(master); const vSend = ctx.createGain(); vSend.gain.value = .32; vOut.connect(vSend); vSend.connect(rev);
-  [osc, lfo, breath, cn].forEach(s => { s.start(t0 - .3); s.stop(tEnd); });
-  const V = {osc, vib, amp, bps, consG, cbp};
+  vOut.connect(master);
+  // double-tracked voice: a delayed, gently moving copy panned off-center
+  const dly = ctx.createDelay(.1); dly.delayTime.value = .024;
+  const dl = ctx.createOscillator(); dl.frequency.value = .27; const dlg = ctx.createGain(); dlg.gain.value = .004; dl.connect(dlg); dlg.connect(dly.delayTime);
+  const dblG = ctx.createGain(); dblG.gain.value = .3;
+  const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : ctx.createGain(); if (pan.pan) pan.pan.value = -.3;
+  vOut.connect(dly); dly.connect(dblG); dblG.connect(pan); pan.connect(master);
+  const pre = ctx.createDelay(.1); pre.delayTime.value = .035;
+  const vSend = ctx.createGain(); vSend.gain.value = .42; vOut.connect(vSend); vSend.connect(pre); pre.connect(rev);
+  [osc, lfo, drift, jit, breath, sh, cn, inN, dl].forEach(s => { s.start(t0 - .3); s.stop(tEnd); });
+  const V = {osc, vib, amp, bps, consG, cbp, inG};
   TL.forEach(n => sing(V, n, t0));
 
   // band
   const padLP = ctx.createBiquadFilter(); padLP.type = 'lowpass'; padLP.frequency.value = 1150;
-  const padG = ctx.createGain(); padG.gain.value = .9; padLP.connect(padG); padG.connect(master);
+  const padG = ctx.createGain(); padG.gain.value = .9; padG.connect(master);
+  // the pad goes partly through two "ah" resonances so it sounds like a soft choir
+  const padDry = ctx.createGain(); padDry.gain.value = .5; padLP.connect(padDry); padDry.connect(padG);
+  [[650, 5, 1.1], [1100, 6, .7]].forEach(([fr, q, gn]) => {
+    const b = ctx.createBiquadFilter(); b.type = 'bandpass'; b.frequency.value = fr; b.Q.value = q;
+    const gg = ctx.createGain(); gg.gain.value = gn; padLP.connect(b); b.connect(gg); gg.connect(padG);
+  });
   const padS = ctx.createGain(); padS.gain.value = .6; padG.connect(padS); padS.connect(rev);
   const arpG = ctx.createGain(); arpG.gain.value = .8; arpG.connect(master);
   const arpS = ctx.createGain(); arpS.gain.value = .5; arpG.connect(arpS); arpS.connect(rev);
@@ -323,8 +370,8 @@ function build(){
     box.appendChild(s);
   });
   const tb = $('ftab');
-  ['a','e','i','o','u'].forEach(v => { const tr = document.createElement('tr'); tr.innerHTML = `<td>/${v}/</td>` + FORM[v].map(x => `<td>${x}</td>`).join(''); tb.appendChild(tr); });
-  const tr = document.createElement('tr'); tr.innerHTML = '<td>m · n</td>' + FORM.n.map(x => `<td>${x}</td>`).join(''); tb.appendChild(tr);
+  ['a','e','i','o','u'].forEach(v => { const tr = document.createElement('tr'); tr.innerHTML = `<td>/${v}/</td>` + FORM[v].slice(0, 3).map(x => `<td>${x}</td>`).join(''); tb.appendChild(tr); });
+  const tr = document.createElement('tr'); tr.innerHTML = '<td>m · n</td>' + FORM.n.slice(0, 3).map(x => `<td>${x}</td>`).join(''); tb.appendChild(tr);
 })();
 
 /* ---------- karaoke line ---------- */
@@ -358,7 +405,7 @@ function updReadout(ci){
   if (ci < 0){ $('rNote').textContent = '—'; $('rVow').textContent = '—'; $('rF').textContent = '—'; return; }
   const n = TL[ci], v = n.p.vtxt;
   $('rNote').textContent = noteName(n.midi) + ' · ' + mtof(n.midi).toFixed(1) + ' Hz';
-  $('rVow').textContent = n.p.hum ? 'm (boca cerrada)' : '/' + v + '/ en «' + disp(n.syl).replace(/[.,…]/g, '') + '»';
+  $('rVow').textContent = n.p.hum ? 'm (boca cerrada)' : '/' + v + '/';
   const F = FORM[n.p.hum ? 'n' : v]; $('rF').textContent = F[0] + ' · ' + F[1] + ' Hz';
 }
 
@@ -421,7 +468,7 @@ function drawAt(st, rest, dt){
     g.beginPath(); g.moveTo(x1, y); g.lineTo(x2, y); g.stroke(); g.shadowBlur = 0;
     if (now){ g.strokeStyle = 'rgba(255,255,255,.85)'; g.lineWidth = 2; g.beginPath(); g.moveTo(x1, y); g.lineTo(Math.min(x2, nowX), y); g.stroke(); }
     g.fillStyle = past ? 'rgba(243,238,252,.18)' : now ? 'rgba(255,255,255,.95)' : 'rgba(243,238,252,.55)';
-    g.fillText(disp(n.syl).replace(/[.,…]/g, ''), x1, y - 11);
+    if (n.word) g.fillText(n.word, x1, y - 11);
   }
 
   // ripples
