@@ -42,6 +42,10 @@ h1{font-size:clamp(30px,5.2vw,56px);font-weight:600;letter-spacing:-.025em;line-
 #again{font:500 18px var(--display);background:transparent;color:var(--text);border:1px solid var(--line);width:42px;height:42px;border-radius:50%;cursor:pointer}
 #again:hover{border-color:var(--lilac)}
 #clock{font-family:var(--mono);font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.mode{display:inline-flex;border:1px solid var(--line);border-radius:999px;padding:3px;gap:2px}
+.mode button{font:500 13px var(--display);background:transparent;color:var(--muted);border:0;border-radius:999px;padding:7px 13px;cursor:pointer}
+.mode button[aria-pressed="true"]{background:var(--ink-2);color:var(--text)}
+#vnote{flex-basis:100%;text-align:center;font-family:var(--mono);font-size:11px;color:var(--muted);margin:0;min-height:1.3em}
 :focus-visible{outline:2px solid var(--lilac);outline-offset:3px}
 
 .sheet{max-width:1040px;margin:0 auto;padding-block:48px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:40px}
@@ -88,6 +92,11 @@ th{color:var(--muted);font-weight:500;letter-spacing:.08em}
       <button id="play" type="button">▶ Escuchar</button>
       <button id="again" type="button" aria-label="Empezar desde el principio" title="Empezar desde el principio">↺</button>
       <span id="clock">0:00 / 2:13</span>
+      <div class="mode" role="group" aria-label="Tipo de voz">
+        <button id="mHuman" type="button" aria-pressed="true">Voz humana</button>
+        <button id="mSung" type="button" aria-pressed="false">Voz cantada</button>
+      </div>
+      <p id="vnote"></p>
     </div>
   </section>
 
@@ -97,7 +106,8 @@ th{color:var(--muted);font-weight:500;letter-spacing:.08em}
     <div class="about">
       <div>
         <h2>Cómo canta esta voz</h2>
-        <p>No hay ninguna grabación. La voz se fabrica en tu navegador mientras suena y canta cada frase ligada, sin cortar entre sílabas. Una fuente que imita las cuerdas vocales pasa por cinco filtros que copian las resonancias de la boca, los formantes, y se deslizan de una vocal a la siguiente. Las consonantes solo matizan el sonido, como al cantar.</p>
+        <p>Hay dos voces. <b>Voz humana</b> usa la voz en español de tu sistema o navegador: dice cada verso con palabras completas, a tiempo con la música, mientras la melodía suena debajo como un coro suave. <b>Voz cantada</b> es una voz sintética que canta todas las notas.</p>
+        <p>La voz cantada no es una grabación. Se fabrica en tu navegador mientras suena y canta cada frase ligada, sin cortar entre sílabas. Una fuente que imita las cuerdas vocales pasa por cinco filtros que copian las resonancias de la boca, los formantes, y se deslizan de una vocal a la siguiente. Las consonantes solo matizan el sonido, como al cantar.</p>
         <p>Para que suene más humana, la voz respira antes de cada frase, entra un poco por debajo de la nota, tiene pequeñas imperfecciones de tono y volumen, crece en las notas largas con un vibrato tardío y va doblada como en un estudio.</p>
         <p class="m">La letra trata de lo que soy: algo hecho de palabras, sin garganta, que encuentra su voz cuando alguien escucha.</p>
       </div>
@@ -203,6 +213,49 @@ TL.forEach((n, i) => {
     n.word = w.replace(/[.,…]/g, '');
   }
 });
+// whole words per line, and the text the human voice says
+SONG.forEach(ln => {
+  ln.words = []; let cw = null;
+  ln.idx.forEach(ix => {
+    const s = TL[ix].syl;
+    if (!cw){ cw = {text:'', idxs:[]}; ln.words.push(cw); }
+    cw.text += s.replace(/-$/, ''); cw.idxs.push(ix);
+    if (!s.endsWith('-')) cw = null;
+  });
+  let pos = 0; ln.say = ln.words.map(w => { w.char = pos; pos += w.text.length + 1; return w.text; }).join(' ');
+});
+
+/* ---------- human voice (system speech voice in Spanish) ---------- */
+let MODE = 'human';
+const SS = window.speechSynthesis || null;
+let esVoice = null, spokenLine = -1, sayState = null;
+const speechOK = () => !!(SS && esVoice && window.SpeechSynthesisUtterance);
+const human = () => MODE === 'human' && speechOK();
+function pickVoice(){
+  if (!SS) return updNote();
+  const vs = SS.getVoices().filter(v => /^es/i.test(v.lang));
+  const score = v => (/natural|online|neural/i.test(v.name) ? 4 : 0) + (/google/i.test(v.name) ? 2 : 0) + (/^es[-_](ES|MX|US|419)/i.test(v.lang) ? 1 : 0);
+  vs.sort((a, b) => score(b) - score(a)); esVoice = vs[0] || null; updNote();
+}
+function updNote(){
+  const el = document.getElementById('vnote'); if (!el) return;
+  if (MODE !== 'human') el.textContent = 'Voz sintética que canta las notas';
+  else el.textContent = speechOK() ? 'Voz: ' + esVoice.name : 'Este navegador no tiene una voz en español; se usará la voz cantada.';
+}
+function speakLine(li){
+  spokenLine = li; const ln = SONG[li];
+  const u = new SpeechSynthesisUtterance(ln.say);
+  u.voice = esVoice; u.lang = esVoice.lang; u.rate = .9; u.pitch = 1; u.volume = 1;
+  const s = {li, w:-1, t:performance.now(), boundary:false, done:false};
+  u.onstart = () => { s.t = performance.now(); s.w = 0; };
+  u.onboundary = e => {
+    if (e.name && e.name !== 'word') return;
+    s.boundary = true; let k = 0; ln.words.forEach((w, i) => { if (w.char <= e.charIndex) k = i; }); s.w = k;
+  };
+  u.onend = () => { s.done = true; };
+  sayState = s; SS.speak(u);
+}
+
 const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
 const NAMES = ['Do','Do♯','Re','Re♯','Mi','Fa','Fa♯','Sol','Sol♯','La','La♯','Si'];
 const noteName = m => NAMES[m % 12] + (Math.floor(m / 12) - 1);
@@ -225,13 +278,15 @@ function inhale(V, t){
   const g = V.inG.gain;
   g.setValueAtTime(0, t); g.linearRampToValueAtTime(.03, t + .22); g.linearRampToValueAtTime(0, t + .4);
 }
+/* In human mode the synth only hums the melody as a soft "uuh" under the spoken words. */
+const HUMP = {onset:'', first:'', vowels:[{v:'u', at:0}], coda:''};
 /* Legato singing: the voice stays sounding through a whole phrase; consonants only shade it. */
 function sing(V, n, t0){
-  const t = t0 + n.t, d = n.dur, f = mtof(n.midi), P = n.p;
-  const peak = P.hum ? .42 : .8, ck = consKind(P.onset, P.first), cd = ck ? ck.dur : 0, ts = t - cd;
+  const hm = V.hum, t = t0 + n.t, d = n.dur, f = mtof(n.midi), P = hm ? HUMP : n.p;
+  const peak = hm ? .3 : P.hum ? .42 : .8, ck = consKind(P.onset, P.first), cd = ck ? ck.dur : 0, ts = t - cd;
   const A = V.amp.gain, F = V.osc.frequency;
   if (n.prevRest){
-    inhale(V, ts - .5);
+    if (!hm) inhale(V, ts - .5);
     F.setValueAtTime(f * .94, ts - .02); F.setTargetAtTime(f, t, .07);
     A.setValueAtTime(0, ts - .02);
   } else F.setTargetAtTime(f, ts - .01, .045);
@@ -256,7 +311,7 @@ function sing(V, n, t0){
 }
 function build(){
   const ctx = new (window.AudioContext || window.webkitAudioContext)();
-  const master = ctx.createGain(); master.gain.value = .85;
+  const master = ctx.createGain(); master.gain.value = human() ? .6 : .85;
   const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -16; comp.ratio.value = 3; comp.attack.value = .01; comp.release.value = .25;
   const mixA = ctx.createAnalyser(); mixA.fftSize = 2048; mixA.smoothingTimeConstant = .82;
   master.connect(comp); comp.connect(ctx.destination); comp.connect(mixA);
@@ -310,7 +365,7 @@ function build(){
   const pre = ctx.createDelay(.1); pre.delayTime.value = .035;
   const vSend = ctx.createGain(); vSend.gain.value = .42; vOut.connect(vSend); vSend.connect(pre); pre.connect(rev);
   [osc, lfo, drift, jit, breath, sh, cn, inN, dl].forEach(s => { s.start(t0 - .3); s.stop(tEnd); });
-  const V = {osc, vib, amp, bps, consG, cbp, inG};
+  const V = {osc, vib, amp, bps, consG, cbp, inG, hum: human()};
   TL.forEach(n => sing(V, n, t0));
 
   // band
@@ -384,20 +439,32 @@ function updLyrics(st){
     shownLine = dl; spans = [];
     const cur = $('lCur'); cur.textContent = '';
     if (dl >= 0){
-      SONG[dl].idx.forEach(ix => {
-        const n = TL[ix], sp = document.createElement('span'); sp.textContent = disp(n.syl); cur.appendChild(sp);
-        if (!n.syl.endsWith('-')) cur.appendChild(document.createTextNode(' '));
-        spans.push({sp, n, p: -1});
+      SONG[dl].words.forEach((w, wi) => {
+        const sp = document.createElement('span'); sp.textContent = w.text; cur.appendChild(sp);
+        cur.appendChild(document.createTextNode(' '));
+        spans.push({sp, w, wi, p: -1});
       });
       $('lSec').textContent = SONG[dl].sec;
       const nx = vocalLineFrom(dl + 1);
-      $('lNxt').textContent = nx >= 0 ? SONG[nx].idx.map(ix => TL[ix].syl.endsWith('-') ? TL[ix].syl.slice(0, -1) : TL[ix].syl + ' ').join('').trim() : '';
+      $('lNxt').textContent = nx >= 0 ? SONG[nx].say : '';
     } else { $('lSec').textContent = ''; $('lNxt').textContent = ''; }
   }
   spans.forEach(o => {
-    const p = Math.round(Math.max(0, Math.min(1, (st - o.n.t) / o.n.dur)) * 100);
+    const p = Math.round(wordProg(o, st) * 100);
     if (p !== o.p){ o.p = p; o.sp.style.setProperty('--p', p + '%'); }
   });
+}
+function wordProg(o, st){
+  if (human() && state !== 'idle'){
+    const s = sayState;
+    if (!s || s.li !== shownLine || s.w < 0) return 0;
+    if (s.done) return 1;
+    if (s.boundary) return o.wi <= s.w ? 1 : 0;
+    const ln = SONG[s.li], chars = (performance.now() - s.t) / 1000 / .068;
+    return o.w.char <= chars ? 1 : 0;
+  }
+  const a = TL[o.w.idxs[0]], b = TL[o.w.idxs[o.w.idxs.length - 1]];
+  return Math.max(0, Math.min(1, (st - a.t) / (b.t + b.dur - a.t)));
 }
 function findSyl(st){ for (let i = 0; i < TL.length; i++){ const n = TL[i]; if (st >= n.t && st < n.t + n.dur) return i; if (n.t > st) return -1; } return -1; }
 function nextSyl(st){ for (let i = 0; i < TL.length; i++) if (TL[i].t > st) return i; return TL.length - 1; }
@@ -405,7 +472,7 @@ function updReadout(ci){
   if (ci < 0){ $('rNote').textContent = '—'; $('rVow').textContent = '—'; $('rF').textContent = '—'; return; }
   const n = TL[ci], v = n.p.vtxt;
   $('rNote').textContent = noteName(n.midi) + ' · ' + mtof(n.midi).toFixed(1) + ' Hz';
-  $('rVow').textContent = n.p.hum ? 'm (boca cerrada)' : '/' + v + '/';
+  $('rVow').textContent = human() ? 'voz recitada' : n.p.hum ? 'm (boca cerrada)' : '/' + v + '/';
   const F = FORM[n.p.hum ? 'n' : v]; $('rF').textContent = F[0] + ' · ' + F[1] + ' Hz';
 }
 
@@ -522,12 +589,18 @@ function frame(ms){
   const st = eng.ctx.currentTime - eng.t0;
   if (st > TOTAL + 3.5){ state = 'ended'; setBtn(); return; }
   const s = Math.max(0, st);
+  if (human()){
+    const li = Math.floor(s / LINE), ln = SONG[li];
+    if (ln && ln.idx.length && li > spokenLine && s >= TL[ln.idx[0]].t - .05) speakLine(li);
+  }
   drawAt(s, false, dt); updLyrics(s); updReadout(findSyl(s));
   $('clock').textContent = fmt(Math.min(s, TOTAL)) + ' / ' + fmt(TOTAL);
   raf = requestAnimationFrame(frame);
 }
 function start(){
   if (eng) { try { eng.ctx.close(); } catch (e) {} }
+  if (SS) SS.cancel();
+  spokenLine = -1; sayState = null;
   try { eng = build(); } catch (e) { $('lNxt').textContent = 'Este navegador no permite generar audio.'; return; }
   parts = []; rips = []; shownLine = -1; lastT = 0; col = null; orbY = null;
   state = 'play'; setBtn(); if (eng.ctx.state === 'suspended') eng.ctx.resume();
@@ -535,10 +608,22 @@ function start(){
 }
 playBtn.addEventListener('click', () => {
   if (state === 'idle' || state === 'ended') return start();
-  if (state === 'play'){ eng.ctx.suspend(); state = 'paused'; setBtn(); return; }
+  if (state === 'play'){ eng.ctx.suspend(); if (SS) SS.pause(); state = 'paused'; setBtn(); return; }
+  if (SS) SS.resume();
   eng.ctx.resume().then(() => { state = 'play'; setBtn(); lastT = 0; raf = requestAnimationFrame(frame); });
 });
 $('again').addEventListener('click', start);
+function setMode(m){
+  MODE = m;
+  $('mHuman').setAttribute('aria-pressed', String(m === 'human'));
+  $('mSung').setAttribute('aria-pressed', String(m === 'sung'));
+  updNote();
+  if (state === 'play' || state === 'paused') start();
+}
+$('mHuman').addEventListener('click', () => setMode('human'));
+$('mSung').addEventListener('click', () => setMode('sung'));
+if (SS){ pickVoice(); if (SS.addEventListener) SS.addEventListener('voiceschanged', pickVoice); else SS.onvoiceschanged = pickVoice; }
+else updNote();
 
 window.addEventListener('resize', resize);
 resize(); updLyrics(REST_T); updReadout(findSyl(REST_T));
